@@ -42,7 +42,7 @@
           </template>
         </TextInput>
       </div>
-      <div class="flex items-center gap-2">
+      <div class="flex flex-wrap items-center gap-2">
         <FormControl
           type="checkbox"
           label="Anonymous"
@@ -57,16 +57,27 @@
           :disabled="draft.anonymous"
           @update:model-value="update({ multiple_answers: Boolean($event) })"
         />
+        <Button variant="ghost" icon-left="lucide-clock" @click="showEndTime = true">
+          {{ draft.stopped_at ? `Ends ${endTimeLabel(draft.stopped_at)}` : 'Set end time' }}
+        </Button>
         <Button class="ms-auto" @click="deleteNode()">Remove poll</Button>
       </div>
+      <PollEndDialog
+        v-model="showEndTime"
+        :initial="draft.stopped_at"
+        @schedule="setEndTime"
+        @clear="setEndTime(null)"
+      />
     </div>
   </NodeViewWrapper>
 </template>
 <script setup lang="ts">
-import { computed, inject, nextTick, onMounted, useTemplateRef } from 'vue'
+import { computed, inject, nextTick, onMounted, ref, useTemplateRef } from 'vue'
 import { NodeViewWrapper, nodeViewProps } from '@tiptap/vue-3'
 import { Button, FormControl, TextInput } from 'frappe-ui'
 import Poll from '../Poll.vue'
+import PollEndDialog from '../PollEndDialog.vue'
+import { endTimeLabel } from '@/utils'
 import { threadPollsKey, type PollDraft } from './poll-draft'
 
 type InputRef = { focus: () => void } | null
@@ -77,10 +88,13 @@ const thread = inject(threadPollsKey, null)
 const questionInput = useTemplateRef<InputRef>('questionInput')
 const optionsList = useTemplateRef<HTMLElement>('optionsList')
 
+const showEndTime = ref(false)
+
 const draft = computed<PollDraft | null>(() => props.node.attrs.draft)
-const poll = computed(() =>
-  thread?.polls.data?.find((p) => String(p.name) === String(props.node.attrs.poll)),
-)
+const poll = computed(() => {
+  const rows = thread?.embeddedPolls?.data ?? thread?.polls.data
+  return rows?.find((p) => String(p.name) === String(props.node.attrs.poll))
+})
 
 onMounted(() => {
   // A frame later: the toolbar that inserted the block hands focus back to the editor
@@ -88,14 +102,20 @@ onMounted(() => {
   if (draft.value && !draft.value.title) {
     nextTick(() => requestAnimationFrame(() => questionInput.value?.focus()))
   }
-  if (props.node.attrs.poll && thread && !poll.value && !thread.polls.loading) {
-    thread.polls.reload()
+  const resource = thread?.embeddedPolls ?? thread?.polls
+  if (props.node.attrs.poll && resource && !poll.value && !resource.loading) {
+    resource.reload()
   }
 })
 
 function update(patch: Partial<PollDraft>) {
   if (!draft.value) return
   props.updateAttributes({ draft: { ...draft.value, ...patch } })
+}
+
+function setEndTime(siteTime: string | null) {
+  update({ stopped_at: siteTime })
+  showEndTime.value = false
 }
 
 async function removeOption(index: number) {
