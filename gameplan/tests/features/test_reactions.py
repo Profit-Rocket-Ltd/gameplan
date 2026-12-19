@@ -26,7 +26,7 @@ makes the row's link fields both its routing and its identity
 import threading
 
 import frappe
-from frappe.tests.utils import FrappeTestCase
+from frappe.tests import IntegrationTestCase
 from frappe.utils import get_fullname
 
 from gameplan.api import mark_all_notifications_as_read, unread_notifications
@@ -43,6 +43,7 @@ from gameplan.tests.fixtures import (
 	declared_http_methods,
 )
 from gameplan.tests.search_isolation import guard_real_index
+from gameplan.visibility import VISIBILITY_MEMBER_ACCESS
 
 THUMBS_UP = "\U0001f44d"
 HEART = "\U0001f496"
@@ -209,7 +210,7 @@ class TestReact(ReactionTestCase):
 		self.assertFalse(frappe.db.get_value("GP Comment", self.comment.name, "edited_at"))
 
 
-class TestReactionsAtTheSameMoment(FrappeTestCase):
+class TestReactionsAtTheSameMoment(IntegrationTestCase):
 	"""Many people reacting to one post at the same moment, each from their own connection.
 
 	Every other test here reacts one call after another in a single transaction, so none
@@ -369,7 +370,9 @@ class TestReactionsAuthorizeTheStoredPost(ReactionTestCase):
 
 	def setUp(self):
 		super().setUp()
-		private_space = create_space("Leadership", self.community, is_private=1, members=[self.member])
+		private_space = create_space(
+			"Leadership", self.community, visibility=VISIBILITY_MEMBER_ACCESS, members=[self.member]
+		)
 		self.private_discussion = create_discussion("Plans", private_space, owner=self.member)
 		self.react(self.private_discussion, self.member, [add(THUMBS_UP)])
 

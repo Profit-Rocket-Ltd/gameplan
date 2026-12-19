@@ -1,6 +1,8 @@
 # Copyright (c) 2023, Frappe Technologies Pvt Ltd and contributors
 # For license information, please see license.txt
 
+from datetime import datetime
+
 import frappe
 from frappe import _
 from frappe.model.document import Document
@@ -14,7 +16,9 @@ from gameplan.permissions import (
 	content_has_permission,
 	poll_query_conditions,
 )
+from gameplan.public_payload import for_viewer
 from gameplan.utils.document import with_stored_document
+from gameplan.visibility import is_anonymous_eligible_discussion, require_admin_to_publish
 
 from .gp_poll_attributes import GPPollAttributes
 
@@ -61,10 +65,15 @@ class GPPoll(HasReactions, Document, GPPollAttributes):
 
 	on_delete_set_null = ["GP Discussion", "GP Notification"]
 
+	def as_dict(self, *args, **kwargs):
+		return for_viewer(self.doctype, super().as_dict(*args, **kwargs))
+
 	def before_insert(self):
 		self.check_if_discussion_is_closed()
 		self.check_comment()
 		self.check_opening_post()
+		if self.stopped_at:
+			self.check_end_time(self.stopped_at)
 		if self.anonymous and self.multiple_answers:
 			frappe.throw(_("Anonymous polls cannot allow multiple answers"))
 		self.options = [d for d in self.options if d.title]
@@ -111,9 +120,18 @@ class GPPoll(HasReactions, Document, GPPollAttributes):
 		if frappe.db.exists("GP Poll", {"discussion": self.discussion, "opening_post": 1}):
 			frappe.throw(_("A discussion's opening post can only have one poll"))
 
+	def before_rename(self, old, new, merge=False):
+		frappe.throw(_("Polls cannot be renamed or merged."), frappe.PermissionError)
+
 	def validate(self):
 		self.check_comment_unchanged()
 		self.check_results_unchanged()
+		before = self.get_doc_before_save()
+		if before and self.has_value_changed("discussion"):
+			require_admin_to_publish(
+				is_anonymous_eligible_discussion(before.discussion),
+				is_anonymous_eligible_discussion(self.discussion),
+			)
 		self.total_votes = len(self.votes)
 
 	def check_comment_unchanged(self):
@@ -226,11 +244,40 @@ class GPPoll(HasReactions, Document, GPPollAttributes):
 	@with_stored_document
 	def stop_poll(self):
 		"""Close this poll to new votes. Only the owner or an admin can stop it."""
-		if not can_delete_content(frappe.session.user, self):
-			frappe.throw(_("Only the owner or an admin can stop the poll"), frappe.PermissionError)
-		check_if_space_is_archived(self, action="stop", content_type="polls")
+		self.check_can_end(action="stop")
 		self.stopped_at = frappe.utils.now()
 		self.save()
+
+	@frappe.whitelist(methods=["POST"])
+	@with_stored_document
+	def schedule_end(self, ends_at: str | datetime):
+		"""Close this poll to new votes at `ends_at` (site time). Only the owner or an admin can."""
+		self.check_can_end(action="change the end time of")
+		self.check_if_stopped()
+		self.check_end_time(ends_at)
+		self.stopped_at = get_datetime(ends_at)
+		self.save()
+
+	@frappe.whitelist(methods=["POST"])
+	@with_stored_document
+	def unschedule_end(self):
+		"""Remove this poll's end time, so it runs until someone stops it. Only the owner or an admin can."""
+		self.check_can_end(action="change the end time of")
+		self.check_if_stopped()
+		self.stopped_at = None
+		self.save()
+
+	def check_can_end(self, *, action):
+		"""Refuse unless the user may end this poll. `action` names what they tried, as in "stop"."""
+		if not can_delete_content(frappe.session.user, self):
+			frappe.throw(
+				_("Only the owner or an admin can {0} the poll").format(action), frappe.PermissionError
+			)
+		check_if_space_is_archived(self, action=action, content_type="polls")
+
+	def check_end_time(self, ends_at):
+		if poll_has_stopped(ends_at):
+			frappe.throw(_("The poll's end time must be in the future"))
 
 	def save_after_voting(self):
 		"""Persist a vote without requiring write access to the poll itself.
